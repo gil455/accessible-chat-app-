@@ -4,6 +4,7 @@ import { KeepAwake } from '@capacitor-community/keep-awake';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { TextToSpeech } from '@capacitor-community/text-to-speech';
 import { Peer } from 'peerjs';
+import TURN from './turn.json';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -79,9 +80,10 @@ function connectPeer() {
   peer = new Peer(PFX + me.code, { debug: 1, config: { iceServers: [
     { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
     { urls: 'stun:stun.cloudflare.com:3478' },
+    ...TURN,
     { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' }
   ] }, ...store.get('acc-peercfg', {}) });
-  peer.on('open', id => { peerOpen = true; log('מחובר לשרת. מזהה: ' + id); setConnStatus(); });
+  peer.on('open', id => { peerOpen = true; log('מחובר לשרת. מזהה: ' + id + (TURN.length ? ' · ממסר מוגדר' : ' · אין ממסר')); setConnStatus(); });
   peer.on('disconnected', () => { log('התנתק מהשרת'); peerOpen = false; setConnStatus(); setTimeout(() => { if (peer && !peer.destroyed) try { peer.reconnect(); } catch {} }, 2000); });
   peer.on('close', () => { peerOpen = false; setConnStatus(); });
   peer.on('error', err => { log('שגיאה: ' + err.type + ' · ' + (err.message || ''));
