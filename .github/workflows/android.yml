@@ -21,10 +21,10 @@ jobs:
           TURN_CREDENTIAL: ${{ secrets.TURN_CREDENTIAL }}
           TURN_HOST: ${{ secrets.TURN_HOST }}
         run: |
-          if [ -n "$TURN_USERNAME" ]; then
+          if [ -n "$TURN_USERNAME" ] && [ -n "$TURN_CREDENTIAL" ]; then
             H="${TURN_HOST:-global.relay.metered.ca}"
             H="$H" node -e 'const h=process.env.H,u=process.env.TURN_USERNAME,c=process.env.TURN_CREDENTIAL;require("fs").writeFileSync("src/turn.json",JSON.stringify([{urls:["turn:"+h+":80","turn:"+h+":80?transport=tcp","turn:"+h+":443","turns:"+h+":443?transport=tcp"],username:u,credential:c}]))'
-          fi
+          else echo "::warning::TURN_USERNAME or TURN_CREDENTIAL secret is empty, building without relay"; fi
         shell: bash
       - run: npm run android:sync
       - uses: actions/setup-java@v4

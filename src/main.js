@@ -4,7 +4,8 @@ import { KeepAwake } from '@capacitor-community/keep-awake';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { TextToSpeech } from '@capacitor-community/text-to-speech';
 import { Peer } from 'peerjs';
-import TURN from './turn.json';
+import TURN_RAW from './turn.json';
+const TURN = TURN_RAW.filter(t => t && t.username && t.credential);
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -147,7 +148,11 @@ function aCall(c) {
   if (!peerOpen) { aNote('אין חיבור לאינטרנט כרגע.'); return; }
   aNote(''); actx(); A.peerName = c.name; A.items = []; A.interim = ''; $('aFromB').innerHTML = ''; renderA();
   log('מתקשר אל ' + PFX + c.code);
-  const conn = peer.connect(PFX + c.code, { reliable: true }); A.conn = conn; aSetState('ringing');
+  let conn;
+  try { conn = peer.connect(PFX + c.code, { reliable: true }); }
+  catch (e) { log('שגיאה בפתיחת חיבור: ' + (e.message || e)); aNote('שגיאה בפתיחת החיבור. שלחו לי את "מצב חיבור".'); return; }
+  if (!conn) { aNote('אין חיבור לשרת כרגע.'); return; }
+  A.conn = conn; aSetState('ringing');
   conn.on('iceStateChanged', st => { log('ICE: ' + st); if (st === 'failed' || st === 'disconnected') aNote('החיבור הישיר בין הטלפונים נכשל. פתחו את "מצב חיבור" למטה ושלחו לי צילום מסך.'); });
   watchIce(conn);
   conn.on('error', err => log('שגיאת חיבור: ' + (err.type || '') + ' ' + (err.message || err)));
