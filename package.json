@@ -1,0 +1,26 @@
+{
+  "name": "accessible-chat",
+  "version": "0.1.0",
+  "description": "Accessible chat: speech-to-text for a low-vision, hard-of-hearing person",
+  "scripts": {
+    "build": "esbuild src/main.js --bundle --minify --format=iife --target=chrome100 --outfile=www/app.js",
+    "android:sync": "npm run build && cap sync android"
+  },
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@capacitor-community/keep-awake": "^8.0.1",
+    "@capacitor-community/speech-recognition": "^8.0.0",
+    "@capacitor-community/text-to-speech": "^8.0.2",
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/cli": "^9.1.1",
+    "@capacitor/core": "^9.1.1",
+    "@capacitor/haptics": "^9.0.0",
+    "esbuild": "^0.28.2",
+    "peerjs": "^1.5.5"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  }
+}
