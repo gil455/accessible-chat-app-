@@ -17,6 +17,21 @@ const store = {
 };
 const timeStr = t => new Date(t).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' });
 
+/* ---------- on-screen diagnostics ---------- */
+const LOG = [];
+function watchIce(conn) {
+  setTimeout(() => { const pc = conn.peerConnection; if (!pc) return;
+    const seen = new Set();
+    pc.addEventListener('icecandidate', e => { const c = e.candidate; if (!c || seen.has(c.type)) return; seen.add(c.type); log('נמצא נתיב: ' + c.type + (c.address ? ' ' + c.address : '')); });
+  }, 0);
+}
+function log(t) {
+  LOG.push(new Date().toLocaleTimeString('he-IL') + '  ' + t); if (LOG.length > 60) LOG.shift();
+  document.querySelectorAll('.diag pre').forEach(p => p.textContent = LOG.slice().reverse().join('\n'));
+}
+window.addEventListener('error', e => log('JS error: ' + e.message));
+window.addEventListener('unhandledrejection', e => log('Promise error: ' + (e.reason && (e.reason.message || e.reason))));
+
 /* ---------- settings ---------- */
 let me = store.get('acc-me', { role: 'none', code: '', name: 'צד א\'', lang: 'he-IL' });
 if (!me.code) { me.code = String(Math.floor(100000 + Math.random() * 900000)); store.set('acc-me', me); }
@@ -61,11 +76,15 @@ let peer = null, peerOpen = false;
 function connectPeer() {
   if (peer) { try { peer.destroy(); } catch {} }
   peerOpen = false; setConnStatus();
-  peer = new Peer(PFX + me.code, { debug: 1, ...store.get('acc-peercfg', {}) });
-  peer.on('open', () => { peerOpen = true; setConnStatus(); });
-  peer.on('disconnected', () => { peerOpen = false; setConnStatus(); setTimeout(() => { if (peer && !peer.destroyed) try { peer.reconnect(); } catch {} }, 2000); });
+  peer = new Peer(PFX + me.code, { debug: 1, config: { iceServers: [
+    { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' }
+  ] }, ...store.get('acc-peercfg', {}) });
+  peer.on('open', id => { peerOpen = true; log('מחובר לשרת. מזהה: ' + id); setConnStatus(); });
+  peer.on('disconnected', () => { log('התנתק מהשרת'); peerOpen = false; setConnStatus(); setTimeout(() => { if (peer && !peer.destroyed) try { peer.reconnect(); } catch {} }, 2000); });
   peer.on('close', () => { peerOpen = false; setConnStatus(); });
-  peer.on('error', err => {
+  peer.on('error', err => { log('שגיאה: ' + err.type + ' · ' + (err.message || ''));
     if (err.type === 'peer-unavailable') { if (me.role === 'a' && A.state !== 'idle') { aEnd(); aNote('צד ב\' לא מחובר כרגע. בדקו שהאפליקציה פתוחה אצלו ושהקוד נכון.'); } return; }
     if (err.type === 'unavailable-id') { setTimeout(connectPeer, 4000); return; }
     if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(err.type)) { peerOpen = false; setConnStatus(); setTimeout(() => { if (!peerOpen) connectPeer(); }, 5000); }
@@ -105,7 +124,7 @@ function aSetState(s) {
   $('aMic').disabled = s !== 'in';
 }
 function aEnd() {
-  stopRec(); clearTimeout(A.ringT);
+  stopRec(); clearTimeout(A.ringT); clearTimeout(A.openT);
   if (A.call) { try { A.call.close(); } catch {} A.call = null; }
   if (A.conn) { const c = A.conn; A.conn = null; try { c.close(); } catch {} }
   if (A.stopMeter) { A.stopMeter(); A.stopMeter = null; }
@@ -114,13 +133,19 @@ function aEnd() {
 function aCall(c) {
   if (!peerOpen) { aNote('אין חיבור לאינטרנט כרגע.'); return; }
   aNote(''); actx(); A.peerName = c.name; A.items = []; A.interim = ''; $('aFromB').innerHTML = ''; renderA();
+  log('מתקשר אל ' + PFX + c.code);
   const conn = peer.connect(PFX + c.code, { reliable: true }); A.conn = conn; aSetState('ringing');
-  conn.on('open', () => conn.send({ type: 'ring', name: me.name || 'צד א\'' }));
+  conn.on('iceStateChanged', st => { log('ICE: ' + st); if (st === 'failed' || st === 'disconnected') aNote('החיבור הישיר בין הטלפונים נכשל. פתחו את "מצב חיבור" למטה ושלחו לי צילום מסך.'); });
+  watchIce(conn);
+  conn.on('error', err => log('שגיאת חיבור: ' + (err.type || '') + ' ' + (err.message || err)));
+  conn.on('open', () => { log('ערוץ פתוח, שולח צלצול'); conn.send({ type: 'ring', name: me.name || 'צד א\'' }); });
+  A.openT = setTimeout(() => { if (A.conn === conn && !conn.open) { log('הערוץ לא נפתח תוך 20 שניות'); aNote('לא נפתח חיבור ישיר בין הטלפונים. פתחו את "מצב חיבור" ושלחו לי צילום מסך.'); } }, 20000);
   conn.on('data', m => { if (A.conn === conn) aData(m); });
   conn.on('close', () => { if (A.conn === conn) { aEnd(); aNote('השיחה הסתיימה.'); } });
   A.ringT = setTimeout(() => { if (A.state === 'ringing') { aSend({ type: 'hangup' }); aEnd(); aNote('אין מענה.'); } }, 45000);
 }
 function aData(m) {
+  log('התקבל: ' + m.type);
   switch (m.type) {
     case 'answer': clearTimeout(A.ringT); aSetState('in'); break;
     case 'decline': aEnd(); aNote('צד ב\' דחה את השיחה.'); break;
@@ -131,6 +156,7 @@ function aData(m) {
   }
 }
 function aIncomingAudio(call) {
+  log('התקבל ערוץ קול');
   if (A.state === 'idle' || !A.conn || call.peer !== A.conn.peer) { call.close(); return; }
   A.call = call; call.answer();
   call.on('stream', st => { const au = $('aAudio'); au.srcObject = st; au.play().catch(() => {}); if (A.stopMeter) A.stopMeter(); A.stopMeter = meter(st, $('aInLvl')); });
@@ -234,12 +260,18 @@ function bSetState(s) {
   if (s === 'idle') setConnStatus(); else $('bStatus').textContent = s === 'in' ? 'בשיחה' : 'שיחה נכנסת';
 }
 function bIncoming(conn) {
+  log('חיבור נכנס מ-' + conn.peer);
+  conn.on('iceStateChanged', st => log('ICE: ' + st));
+  watchIce(conn);
+  conn.on('open', () => log('ערוץ פתוח'));
+  conn.on('error', err => log('שגיאת חיבור: ' + (err.type || '') + ' ' + (err.message || err)));
   if (B.state !== 'idle') { conn.on('open', () => { try { conn.send({ type: 'busy' }); } catch {} setTimeout(() => conn.close(), 500); }); return; }
   B.conn = conn;
   conn.on('data', m => { if (B.conn === conn) bData(m); });
   conn.on('close', () => { if (B.conn === conn) bEnd('השיחה הסתיימה.'); });
 }
 function bData(m) {
+  if (m.type !== 'interim') log('התקבל: ' + m.type);
   switch (m.type) {
     case 'ring': if (B.state === 'idle') { bNote(''); bSetState('ringing'); ring(true, String(m.name || 'צד א\'')); } break;
     case 'hangup': bEnd('צד א\' ניתק.'); break;
@@ -347,9 +379,16 @@ function switchRole() {
   try { $('dlgA').close(); } catch {}
   me.role = 'none'; store.set('acc-me', me); document.body.dataset.role = 'none';
 }
-function start(role) {
+/* Android WebView hides local network addresses until the page has used the microphone.
+   Asking once at start lets two phones on the same Wi-Fi find each other directly. */
+async function warmMic() {
+  try { const st = await navigator.mediaDevices.getUserMedia({ audio: true }); st.getTracks().forEach(t => t.stop()); log('הרשאת מיקרופון: ניתנה'); }
+  catch (e) { log('הרשאת מיקרופון: ' + (e.name || e)); }
+}
+async function start(role) {
   me.role = role; store.set('acc-me', me); document.body.dataset.role = role;
   if (role === 'a') initA(); else initB();
+  await warmMic();
   if (!peer) connectPeer(); else setConnStatus();
 }
 $('pickA').onclick = () => start('a');

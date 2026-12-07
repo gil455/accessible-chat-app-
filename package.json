@@ -1,6 +1,6 @@
 {
   "name": "accessible-chat",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Accessible chat: speech-to-text for a low-vision, hard-of-hearing person",
   "scripts": {
     "build": "esbuild src/main.js --bundle --minify --format=iife --target=chrome100 --outfile=www/app.js",
