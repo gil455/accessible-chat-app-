@@ -74,27 +74,38 @@ function meter(stream, el, onLevel) {
 
 /* ---------- connection (PeerJS: free public signalling, WebRTC data channel + audio) ---------- */
 let peer = null, peerOpen = false;
+let reconnT = null, reconnDelay = 2000;
+function scheduleReconnect(why) {
+  if (reconnT) return;
+  log('ינסה להתחבר שוב בעוד ' + Math.round(reconnDelay / 1000) + ' שניות (' + why + ')');
+  reconnT = setTimeout(() => { reconnT = null; connectPeer(); }, reconnDelay);
+  reconnDelay = Math.min(reconnDelay * 2, 30000);
+}
 function connectPeer() {
-  if (peer) { try { peer.destroy(); } catch {} }
+  clearTimeout(reconnT); reconnT = null;
+  if (peer) { const old = peer; peer = null; try { old.destroy(); } catch {} }
   peerOpen = false; setConnStatus();
-  peer = new Peer(PFX + me.code, { debug: 1, config: { iceServers: [
+  const p = new Peer(PFX + me.code, { debug: 1, config: { iceServers: [
     { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
     { urls: 'stun:stun.cloudflare.com:3478' },
     ...TURN,
     { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' }
   ] }, ...store.get('acc-peercfg', {}) });
-  peer.on('open', id => { peerOpen = true; log('מחובר לשרת. מזהה: ' + id + (TURN.length ? ' · ממסר מוגדר' : ' · אין ממסר')); setConnStatus(); });
-  peer.on('disconnected', () => { log('התנתק מהשרת'); peerOpen = false; setConnStatus(); setTimeout(() => { if (peer && !peer.destroyed) try { peer.reconnect(); } catch {} }, 2000); });
-  peer.on('close', () => { peerOpen = false; setConnStatus(); });
-  peer.on('error', err => { log('שגיאה: ' + err.type + ' · ' + (err.message || ''));
+  peer = p;
+  const mine = () => peer === p;
+  p.on('open', id => { if (!mine()) return; peerOpen = true; reconnDelay = 2000; log('מחובר לשרת. מזהה: ' + id + (TURN.length ? ' · ממסר מוגדר' : ' · אין ממסר')); setConnStatus(); });
+  p.on('disconnected', () => { if (!mine()) return; peerOpen = false; setConnStatus(); log('התנתק מהשרת'); scheduleReconnect('ניתוק'); });
+  p.on('close', () => { if (!mine()) return; peerOpen = false; setConnStatus(); });
+  p.on('error', err => {
+    if (!mine()) return;
+    log('שגיאה: ' + err.type + ' · ' + (err.message || ''));
     if (err.type === 'peer-unavailable') { if (me.role === 'a' && A.state !== 'idle') { aEnd(); aNote('צד ב\' לא מחובר כרגע. בדקו שהאפליקציה פתוחה אצלו ושהקוד נכון.'); } return; }
-    if (err.type === 'unavailable-id') { setTimeout(connectPeer, 4000); return; }
-    if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(err.type)) { peerOpen = false; setConnStatus(); setTimeout(() => { if (!peerOpen) connectPeer(); }, 5000); }
+    if (['unavailable-id', 'network', 'server-error', 'socket-error', 'socket-closed'].includes(err.type)) { peerOpen = false; setConnStatus(); scheduleReconnect(err.type); }
   });
-  peer.on('connection', conn => me.role === 'b' ? bIncoming(conn) : conn.on('open', () => conn.close()));
-  peer.on('call', call => me.role === 'a' ? aIncomingAudio(call) : call.close());
+  p.on('connection', conn => { if (!mine()) return; me.role === 'b' ? bIncoming(conn) : conn.on('open', () => conn.close()); });
+  p.on('call', call => { if (!mine()) return; me.role === 'a' ? aIncomingAudio(call) : call.close(); });
 }
-window.addEventListener('online', () => { if (!peerOpen) connectPeer(); });
+window.addEventListener('online', () => { if (!peerOpen) { reconnDelay = 2000; connectPeer(); } });
 function setConnStatus() {
   if (me.role === 'a' && A.state === 'idle') { $('aStatus').textContent = peerOpen ? 'מוכן' : 'אין חיבור'; $('aStatus').className = 'pill' + (peerOpen ? '' : ' off'); }
   if (me.role === 'b' && B.state === 'idle') { $('bStatus').textContent = peerOpen ? 'מוכן' : 'אין חיבור'; $('bConn').textContent = peerOpen ? 'מחובר. אפשר להתקשר אליך.' : 'אין חיבור לאינטרנט. מנסה שוב…'; }
