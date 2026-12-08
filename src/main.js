@@ -1,4 +1,5 @@
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
+const PcmSpeech = registerPlugin('PcmSpeech');
 import { Haptics } from '@capacitor/haptics';
 import { KeepAwake } from '@capacitor-community/keep-awake';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
@@ -179,17 +180,37 @@ function aIncomingAudio(call) {
   if (A.state === 'idle' || !A.conn || call.peer !== A.conn.peer) { call.close(); return; }
   A.call = call;
   A.voice = store.get('acc-avoice', { on: true }).on;
-  navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
-    .then(st => { A.stream = st; st.getAudioTracks().forEach(t => t.enabled = A.voice); log('הקול שלי נשלח לצד ב\''); })
-    .catch(e => { A.stream = null; log('אין מיקרופון לשיחה: ' + (e.name || e)); })
-    .then(() => { if (A.call !== call) { stopAStream(); return; } call.answer(A.stream || undefined); updVoice(); });
+  getMic().then(() => {
+    if (A.call !== call) { stopAStream(); return; }
+    call.answer(A.sendTrack ? new MediaStream([A.sendTrack]) : undefined); updVoice();
+    if (A.sendTrack) log('הקול שלי נשלח לצד ב\'');
+  });
   call.on('stream', st => { const au = $('aAudio'); au.srcObject = st; au.play().catch(() => {}); if (A.stopMeter) A.stopMeter(); A.stopMeter = meter(st, $('aInLvl')); });
 }
-function stopAStream() { if (A.stream) { A.stream.getTracks().forEach(t => t.stop()); A.stream = null; } updVoice(); }
+/* One microphone capture serves both the call (a cloned track) and the transcription (raw PCM sent to Android's recognizer). */
+const MIC = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+async function getMic() {
+  if (A.stream && A.stream.getAudioTracks().some(t => t.readyState === 'live')) return A.stream;
+  try {
+    A.stream = await navigator.mediaDevices.getUserMedia({ audio: MIC });
+    const old = A.sendTrack; A.sendTrack = A.stream.getAudioTracks()[0].clone(); A.sendTrack.enabled = A.voice !== false;
+    if (old) { try { old.stop(); } catch {} }
+    const sender = A.call && A.call.peerConnection && A.call.peerConnection.getSenders().find(x => !x.track || x.track.kind === 'audio');
+    if (sender) { try { await sender.replaceTrack(A.sendTrack); } catch {} }
+  } catch (e) { A.stream = null; log('אין מיקרופון: ' + (e.name || e)); }
+  updVoice(); return A.stream;
+}
+function releaseMic() {
+  const sender = A.call && A.call.peerConnection && A.call.peerConnection.getSenders().find(x => x.track && x.track.kind === 'audio');
+  if (sender) { try { sender.replaceTrack(null); } catch {} }
+  if (A.sendTrack) { A.sendTrack.stop(); A.sendTrack = null; }
+  if (A.stream) { A.stream.getTracks().forEach(t => t.stop()); A.stream = null; }
+}
+function stopAStream() { stopPcm(); releaseMic(); updVoice(); }
 function updVoice() {
   const b = $('aVoice'); if (!b) return;
-  b.disabled = !A.stream && A.voice; b.setAttribute('aria-pressed', !!(A.stream && A.voice));
-  b.textContent = !A.stream && A.voice ? 'הקול שלי: אין מיקרופון' : A.voice ? 'צד ב\' שומע אותי · לחצו להשתקה' : 'הקול שלי מושתק · לחצו כדי שצד ב\' ישמע';
+  b.disabled = false; b.setAttribute('aria-pressed', !!A.voice);
+  b.textContent = A.halfDuplex && A.want ? 'בזמן תמלול צד ב\' לא שומע אותך (בטלפון הזה)' : A.voice ? 'צד ב\' שומע אותי · לחצו להשתקה' : 'הקול שלי מושתק · לחצו כדי שצד ב\' ישמע';
   b.className = !A.voice ? 'danger' : '';
 }
 function renderA() {
@@ -232,15 +253,67 @@ async function nativeLoop() {
   }
 }
 let webRec = null;
+/* --- transcription from the shared mic stream (Android 13+) --- */
+let pcmReady = false;
+async function pcmInit() {
+  if (pcmReady) return; pcmReady = true;
+  await PcmSpeech.addListener('partial', d => { if (A.pcmOn) { A.cur = d.text || ''; aInterim(A.cur); } });
+  await PcmSpeech.addListener('segment', d => { if (A.pcmOn) { A.gotText = true; A.cur = ''; aFinal(d.text, 'speech'); } });
+  await PcmSpeech.addListener('final', d => { if (A.pcmOn) { A.gotText = true; A.cur = ''; aFinal(d.text, 'speech'); } });
+  await PcmSpeech.addListener('state', d => { log('תמלול: ' + d.state); if (d.state === 'speech' && A.want) setSpeaking(true); if (d.state === 'end' && A.pcmOn && A.want) restartPcm(); });
+  await PcmSpeech.addListener('error', d => {
+    log('שגיאת תמלול ' + d.code);
+    if (!A.pcmOn) return;
+    if (!A.gotText && Date.now() - A.pcmT0 < 4000 && ![6, 7].includes(d.code)) { log('מעבר לתמלול רגיל'); stopPcm(); startHalfDuplex(); return; }
+    if (A.want) restartPcm();
+  });
+}
+function restartPcm() { clearTimeout(A.pcmRT); A.pcmRT = setTimeout(async () => { if (!A.want || !A.pcmOn) return; if (A.cur) { aFinal(A.cur, 'speech'); A.cur = ''; } try { await PcmSpeech.start({ language: me.lang, sampleRate: 16000 }); } catch (e) { log('שגיאת הפעלה: ' + (e.message || e)); } }, 300); }
+async function startPcm() {
+  const st = await getMic(); if (!st) throw new Error('no mic');
+  await pcmInit();
+  A.pcmOn = true; A.gotText = false; A.pcmT0 = Date.now(); A.cur = '';
+  await PcmSpeech.start({ language: me.lang, sampleRate: 16000 });
+  const c = actx(); const src = c.createMediaStreamSource(st); const proc = c.createScriptProcessor(4096, 1, 1);
+  const ratio = c.sampleRate / 16000; let pend = [], pendLen = 0;
+  proc.onaudioprocess = e => {
+    if (!A.pcmOn) return;
+    const inp = e.inputBuffer.getChannelData(0), n = Math.floor(inp.length / ratio), out = new Int16Array(n);
+    for (let k = 0; k < n; k++) { const a = Math.floor(k * ratio), b = Math.min(inp.length, Math.floor((k + 1) * ratio)); let sum = 0; for (let m = a; m < b; m++) sum += inp[m]; const v = Math.max(-1, Math.min(1, sum / Math.max(1, b - a))); out[k] = v < 0 ? v * 0x8000 : v * 0x7fff; }
+    pend.push(out); pendLen += n;
+    if (pendLen >= 3200) {
+      const all = new Uint8Array(pendLen * 2); let off = 0; for (const p of pend) { all.set(new Uint8Array(p.buffer), off); off += p.length * 2; }
+      pend = []; pendLen = 0; let bin = ''; for (let k = 0; k < all.length; k += 0x8000) bin += String.fromCharCode.apply(null, all.subarray(k, k + 0x8000));
+      PcmSpeech.push({ data: btoa(bin) }).catch(() => {});
+    }
+  };
+  const mute = c.createGain(); mute.gain.value = 0;
+  src.connect(proc); proc.connect(mute); mute.connect(c.destination);
+  A.pcmNodes = [src, proc, mute];
+}
+function stopPcm() {
+  if (!A.pcmOn) return; A.pcmOn = false; clearTimeout(A.pcmRT);
+  (A.pcmNodes || []).forEach(n => { try { n.disconnect(); } catch {} }); A.pcmNodes = null;
+  PcmSpeech.stop().catch(() => {});
+}
+/* --- fallback for older Android: the recognizer takes the mic, the call pauses my voice meanwhile --- */
+async function startHalfDuplex() {
+  A.halfDuplex = true; releaseMic(); updVoice();
+  try {
+    const av = await SpeechRecognition.available(); if (!av.available) { aNote('זיהוי דיבור לא זמין בטלפון הזה. אפשר להקליד.'); A.want = false; updMic(); getMic(); return; }
+    const p = await SpeechRecognition.requestPermissions(); if (p.speechRecognition !== 'granted') { aNote('צריך לאשר גישה למיקרופון כדי לתמלל.'); A.want = false; updMic(); getMic(); return; }
+    await nativeInit();
+  } catch (e) { aNote('לא ניתן להפעיל זיהוי דיבור: ' + (e.message || e)); A.want = false; updMic(); getMic(); return; }
+  nativeLoop();
+}
 async function startRec() {
   aNote('');
   if (NATIVE) {
-    try {
-      const av = await SpeechRecognition.available(); if (!av.available) { aNote('זיהוי דיבור לא זמין בטלפון הזה. אפשר להתקין את אפליקציית Google ולנסות שוב, או להקליד.'); return; }
-      const p = await SpeechRecognition.requestPermissions(); if (p.speechRecognition !== 'granted') { aNote('צריך לאשר גישה למיקרופון כדי לתמלל.'); return; }
-      await nativeInit();
-    } catch (e) { aNote('לא ניתן להפעיל זיהוי דיבור: ' + (e.message || e)); return; }
-    A.want = true; updMic(); nativeLoop(); return;
+    A.want = true; updMic();
+    let ok = false;
+    try { const av = await PcmSpeech.available(); log('Android ' + av.sdk + (av.available ? ' · תמלול משותף לשיחה' : ' · תמלול רגיל')); ok = av.available; } catch { ok = false; }
+    if (ok) { try { await startPcm(); return; } catch (e) { log('תמלול משותף נכשל: ' + (e.message || e)); stopPcm(); } }
+    startHalfDuplex(); return;
   }
   if (!WEBSR) { aNote('הדפדפן לא תומך בזיהוי דיבור. אפשר להקליד.'); return; }
   A.want = true; updMic();
@@ -252,7 +325,13 @@ async function startRec() {
 }
 function stopRec() {
   const was = A.want; A.want = false; updMic(); if (!was) return;
-  if (NATIVE) { try { SpeechRecognition.stop(); } catch {} setTimeout(() => { if (A.cur) { aFinal(A.cur, 'speech'); A.cur = ''; } }, 500); }
+  if (NATIVE) {
+    if (A.pcmOn) { stopPcm(); setTimeout(() => { if (A.cur) { aFinal(A.cur, 'speech'); A.cur = ''; } }, 1500); }
+    if (A.halfDuplex) {
+      try { SpeechRecognition.stop(); } catch {}
+      setTimeout(() => { if (A.cur) { aFinal(A.cur, 'speech'); A.cur = ''; } A.halfDuplex = false; if (A.state === 'in') getMic(); updVoice(); }, 600);
+    }
+  }
   else { const r = webRec; webRec = null; if (r) try { r.stop(); } catch {} if (A.interim) aFinal(A.interim, 'speech'); }
 }
 function addBText(text) {
@@ -273,19 +352,9 @@ function initA() {
   };
   $('aHang').onclick = () => { aSend({ type: 'hangup' }); aEnd(); };
   $('aMic').onclick = () => A.want ? stopRec() : startRec();
-  $('aVoice').onclick = async () => {
+  $('aVoice').onclick = () => {
     A.voice = !A.voice; store.set('acc-avoice', { on: A.voice });
-    const sender = A.call && A.call.peerConnection && A.call.peerConnection.getSenders().find(x => !x.track || x.track.kind === 'audio');
-    if (A.voice) {
-      if (A.stream && !A.stream.getAudioTracks()[0].enabled) A.stream.getAudioTracks().forEach(t => t.enabled = true);
-      else if (!A.stream || A.stream.getAudioTracks()[0].readyState === 'ended') {
-        try { A.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); if (sender) await sender.replaceTrack(A.stream.getAudioTracks()[0]); } catch (e) { log('אין מיקרופון: ' + (e.name || e)); }
-      }
-    } else if (A.stream) {
-      // release the microphone completely, so the phone's speech recognizer has it alone
-      if (sender) { try { await sender.replaceTrack(null); } catch {} }
-      A.stream.getTracks().forEach(t => t.stop());
-    }
+    if (A.sendTrack) A.sendTrack.enabled = A.voice;
     updVoice();
   };
   $('aForm').onsubmit = e => { e.preventDefault(); const t = $('aText').value.trim(); if (!t) return; $('aText').value = ''; aFinal(t, 'typed'); };
