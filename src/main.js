@@ -144,7 +144,7 @@ function aEnd() {
   if (A.conn) { const c = A.conn; A.conn = null; try { c.close(); } catch {} }
   if (A.stopMeter) { A.stopMeter(); A.stopMeter = null; }
   stopAStream();
-  $('aAudio').srcObject = null; A.speaking = false; aSetState('idle');
+  $('aAudio').srcObject = null; A.speaking = false; resetAudio(); aSetState('idle');
 }
 function aCall(c) {
   if (!peerOpen) { aNote('אין חיבור לאינטרנט כרגע.'); return; }
@@ -185,7 +185,7 @@ function aIncomingAudio(call) {
     call.answer(A.sendTrack ? new MediaStream([A.sendTrack]) : undefined); updVoice();
     if (A.sendTrack) log('הקול שלי נשלח לצד ב\'');
   });
-  call.on('stream', st => { const au = $('aAudio'); au.srcObject = st; au.play().catch(() => {}); if (A.stopMeter) A.stopMeter(); A.stopMeter = meter(st, $('aInLvl')); });
+  call.on('stream', st => { const au = $('aAudio'); au.srcObject = st; au.volume = 1; au.play().catch(() => {}); A.speaker = store.get('acc-aspk', { on: true }).on; updSpk(); routeAudio(A.speaker); setTimeout(() => routeAudio(A.speaker), 1500); if (A.stopMeter) A.stopMeter(); A.stopMeter = meter(st, $('aInLvl')); });
 }
 /* One microphone capture serves both the call (a cloned track) and the transcription (raw PCM sent to Android's recognizer). */
 const MIC = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
@@ -206,7 +206,15 @@ function releaseMic() {
   if (A.sendTrack) { A.sendTrack.stop(); A.sendTrack = null; }
   if (A.stream) { A.stream.getTracks().forEach(t => t.stop()); A.stream = null; }
 }
+/* Loudspeaker + full call volume on phones (WebRTC otherwise plays through the quiet earpiece) */
+async function routeAudio(speaker) {
+  if (!NATIVE) return;
+  try { const v = await PcmSpeech.audioRoute({ speaker, maxVolume: true }); log('קול: ' + (speaker ? 'רמקול' : 'אוזנייה') + ' · עוצמה ' + v.volume + '/' + v.max); }
+  catch (e) { log('ניתוב קול נכשל: ' + (e.message || e)); }
+}
+function resetAudio() { if (NATIVE) PcmSpeech.audioReset().catch(() => {}); }
 function stopAStream() { stopPcm(); releaseMic(); updVoice(); }
+function updSpk() { const b = $('aSpk'); if (b) b.textContent = A.speaker === false ? 'הקול יוצא מהאוזנייה · לחצו לרמקול' : 'הקול יוצא מהרמקול · לחצו לאוזנייה'; }
 function updVoice() {
   const b = $('aVoice'); if (!b) return;
   b.disabled = false; b.setAttribute('aria-pressed', !!A.voice);
@@ -257,9 +265,9 @@ let webRec = null;
 let pcmReady = false;
 async function pcmInit() {
   if (pcmReady) return; pcmReady = true;
-  await PcmSpeech.addListener('partial', d => { if (A.pcmOn) { A.cur = d.text || ''; aInterim(A.cur); } });
-  await PcmSpeech.addListener('segment', d => { if (A.pcmOn) { A.gotText = true; A.cur = ''; aFinal(d.text, 'speech'); } });
-  await PcmSpeech.addListener('final', d => { if (A.pcmOn) { A.gotText = true; A.cur = ''; aFinal(d.text, 'speech'); } });
+  await PcmSpeech.addListener('partial', d => { if (A.pcmOn) onPartial(d.text || ''); });
+  await PcmSpeech.addListener('segment', d => { if (A.pcmOn) { A.gotText = true; onSegmentEnd(d.text || ''); } });
+  await PcmSpeech.addListener('final', d => { if (A.pcmOn) { A.gotText = true; onSegmentEnd(d.text || ''); } });
   await PcmSpeech.addListener('state', d => { log('תמלול: ' + d.state); if (d.state === 'speech' && A.want) setSpeaking(true); if (d.state === 'end' && A.pcmOn && A.want) restartPcm(); });
   await PcmSpeech.addListener('error', d => {
     log('שגיאת תמלול ' + d.code);
@@ -268,11 +276,33 @@ async function pcmInit() {
     if (A.want) restartPcm();
   });
 }
-function restartPcm() { clearTimeout(A.pcmRT); A.pcmRT = setTimeout(async () => { if (!A.want || !A.pcmOn) return; if (A.cur) { aFinal(A.cur, 'speech'); A.cur = ''; } try { await PcmSpeech.start({ language: me.lang, sampleRate: 16000 }); } catch (e) { log('שגיאת הפעלה: ' + (e.message || e)); } }, 300); }
+/* Send the running transcript in pieces: every 8 words, or after 2 seconds without new words */
+const CHUNK_WORDS = 8, PAUSE_MS = 2000;
+function words(t) { return String(t || '').trim().split(/\s+/).filter(Boolean); }
+function onPartial(text) {
+  const w = words(text);
+  if (w.length < (A.committed || 0)) A.committed = 0;           // recognizer started a new phrase
+  A.curWords = w; A.cur = w.slice(A.committed || 0).join(' ');
+  A.gotText = A.gotText || w.length > 0;
+  if (w.length - 1 - (A.committed || 0) >= CHUNK_WORDS) {      // keep the last word, it may still change
+    aFinal(w.slice(A.committed, w.length - 1).join(' '), 'speech'); A.committed = w.length - 1;
+    A.cur = w.slice(A.committed).join(' ');
+  }
+  aInterim(A.cur);
+  clearTimeout(A.pauseT);
+  A.pauseT = setTimeout(() => { const ww = A.curWords || []; if (ww.length > (A.committed || 0)) { aFinal(ww.slice(A.committed).join(' '), 'speech'); A.committed = ww.length; A.cur = ''; } }, PAUSE_MS);
+}
+function onSegmentEnd(text) {
+  clearTimeout(A.pauseT);
+  const w = words(text); const rest = w.slice(Math.min(A.committed || 0, w.length)).join(' ');
+  if (rest) aFinal(rest, 'speech');
+  A.committed = 0; A.curWords = []; A.cur = '';
+}
+function restartPcm() { clearTimeout(A.pcmRT); A.pcmRT = setTimeout(async () => { if (!A.want || !A.pcmOn) return; if (A.cur) { aFinal(A.cur, 'speech'); A.cur = ''; } A.committed = 0; A.curWords = []; try { await PcmSpeech.start({ language: me.lang, sampleRate: 16000 }); } catch (e) { log('שגיאת הפעלה: ' + (e.message || e)); } }, 300); }
 async function startPcm() {
   const st = await getMic(); if (!st) throw new Error('no mic');
   await pcmInit();
-  A.pcmOn = true; A.gotText = false; A.pcmT0 = Date.now(); A.cur = '';
+  A.pcmOn = true; A.gotText = false; A.pcmT0 = Date.now(); A.cur = ''; A.committed = 0; A.curWords = [];
   await PcmSpeech.start({ language: me.lang, sampleRate: 16000 });
   const c = actx(); const src = c.createMediaStreamSource(st); const proc = c.createScriptProcessor(4096, 1, 1);
   const ratio = c.sampleRate / 16000; let pend = [], pendLen = 0;
@@ -352,6 +382,7 @@ function initA() {
   };
   $('aHang').onclick = () => { aSend({ type: 'hangup' }); aEnd(); };
   $('aMic').onclick = () => A.want ? stopRec() : startRec();
+  $('aSpk').onclick = () => { A.speaker = A.speaker === false; store.set('acc-aspk', { on: A.speaker }); updSpk(); routeAudio(A.speaker); };
   $('aVoice').onclick = () => {
     A.voice = !A.voice; store.set('acc-avoice', { on: A.voice });
     if (A.sendTrack) A.sendTrack.enabled = A.voice;
@@ -424,14 +455,14 @@ async function bAnswer() {
   if (!B.stream) { const c = actx(); if (c && B.conn && peer) { const sil = c.createMediaStreamDestination().stream; B.call = peer.call(B.conn.peer, sil); B.call.on('stream', st => { const au = $('bAudio'); au.srcObject = st; au.play().catch(() => {}); }); } return; }
   B.stopMeter = meter(B.stream, $('bMic'));
   B.call = peer.call(B.conn.peer, B.stream);
-  B.call.on('stream', st => { log('מתקבל הקול של צד א\''); const au = $('bAudio'); au.srcObject = st; au.play().catch(() => {}); });
+  B.call.on('stream', st => { log('מתקבל הקול של צד א\''); const au = $('bAudio'); au.srcObject = st; au.volume = 1; au.play().catch(() => {}); routeAudio(true); setTimeout(() => routeAudio(true), 1500); });
 }
 function stopStream() { if (B.stopMeter) { B.stopMeter(); B.stopMeter = null; } if (B.stream) B.stream.getTracks().forEach(t => t.stop()); B.stream = null; }
 function bEnd(note) {
   ring(false); clearTimeout(B.wordT); B.wordT = null;
   if (B.call) { try { B.call.close(); } catch {} B.call = null; }
   if (B.conn) { const c = B.conn; B.conn = null; try { c.close(); } catch {} }
-  stopStream(); clearInterval(B.cueT); $('bSpeaking').classList.remove('on'); $('screenB').classList.remove('talking'); bSetState('idle'); renderB(); bNote(note);
+  stopStream(); resetAudio(); clearInterval(B.cueT); $('bSpeaking').classList.remove('on'); $('screenB').classList.remove('talking'); bSetState('idle'); renderB(); bNote(note);
 }
 function setMic(on) {
   B.micOn = on && !!B.stream; if (B.stream) B.stream.getAudioTracks().forEach(t => t.enabled = B.micOn);

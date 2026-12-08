@@ -1,6 +1,9 @@
 package il.accessiblechat.app;
 
+import android.content.Context;
 import android.content.Intent;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.media.AudioFormat;
 import android.os.Build;
 import android.os.Bundle;
@@ -74,6 +77,58 @@ public class PcmSpeechPlugin extends Plugin {
             } catch (Exception e) {
                 call.reject(String.valueOf(e.getMessage()));
             }
+        });
+    }
+
+    /** Route call audio to the loudspeaker (or earpiece) and optionally set call volume to maximum. */
+    @PluginMethod
+    public void audioRoute(PluginCall call) {
+        final boolean speaker = Boolean.TRUE.equals(call.getBoolean("speaker", true));
+        final boolean max = Boolean.TRUE.equals(call.getBoolean("maxVolume", false));
+        main.post(() -> {
+            try {
+                AudioManager am = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                boolean routed = false;
+                if (Build.VERSION.SDK_INT >= 31) {
+                    if (speaker) {
+                        for (AudioDeviceInfo d : am.getAvailableCommunicationDevices()) {
+                            if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                                routed = am.setCommunicationDevice(d);
+                                break;
+                            }
+                        }
+                    } else {
+                        am.clearCommunicationDevice();
+                        routed = true;
+                    }
+                }
+                if (!routed) am.setSpeakerphoneOn(speaker);
+                if (max) {
+                    am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL), 0);
+                }
+                getActivity().setVolumeControlStream(AudioManager.STREAM_VOICE_CALL);
+                JSObject r = new JSObject();
+                r.put("volume", am.getStreamVolume(AudioManager.STREAM_VOICE_CALL));
+                r.put("max", am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL));
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject(String.valueOf(e.getMessage()));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void audioReset(PluginCall call) {
+        main.post(() -> {
+            try {
+                AudioManager am = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+                if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice();
+                am.setSpeakerphoneOn(false);
+                am.setMode(AudioManager.MODE_NORMAL);
+                getActivity().setVolumeControlStream(AudioManager.USE_DEFAULT_STREAM_TYPE);
+            } catch (Exception ignored) {}
+            call.resolve();
         });
     }
 
