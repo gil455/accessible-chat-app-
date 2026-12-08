@@ -142,6 +142,7 @@ function aEnd() {
   if (A.call) { try { A.call.close(); } catch {} A.call = null; }
   if (A.conn) { const c = A.conn; A.conn = null; try { c.close(); } catch {} }
   if (A.stopMeter) { A.stopMeter(); A.stopMeter = null; }
+  stopAStream();
   $('aAudio').srcObject = null; A.speaking = false; aSetState('idle');
 }
 function aCall(c) {
@@ -176,8 +177,20 @@ function aData(m) {
 function aIncomingAudio(call) {
   log('התקבל ערוץ קול');
   if (A.state === 'idle' || !A.conn || call.peer !== A.conn.peer) { call.close(); return; }
-  A.call = call; call.answer();
+  A.call = call;
+  A.voice = store.get('acc-avoice', { on: true }).on;
+  navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+    .then(st => { A.stream = st; st.getAudioTracks().forEach(t => t.enabled = A.voice); log('הקול שלי נשלח לצד ב\''); })
+    .catch(e => { A.stream = null; log('אין מיקרופון לשיחה: ' + (e.name || e)); })
+    .then(() => { if (A.call !== call) { stopAStream(); return; } call.answer(A.stream || undefined); updVoice(); });
   call.on('stream', st => { const au = $('aAudio'); au.srcObject = st; au.play().catch(() => {}); if (A.stopMeter) A.stopMeter(); A.stopMeter = meter(st, $('aInLvl')); });
+}
+function stopAStream() { if (A.stream) { A.stream.getTracks().forEach(t => t.stop()); A.stream = null; } updVoice(); }
+function updVoice() {
+  const b = $('aVoice'); if (!b) return;
+  b.disabled = !A.stream && A.voice; b.setAttribute('aria-pressed', !!(A.stream && A.voice));
+  b.textContent = !A.stream && A.voice ? 'הקול שלי: אין מיקרופון' : A.voice ? 'צד ב\' שומע אותי · לחצו להשתקה' : 'הקול שלי מושתק · לחצו כדי שצד ב\' ישמע';
+  b.className = !A.voice ? 'danger' : '';
 }
 function renderA() {
   $('aLive').textContent = A.interim || '—';
@@ -202,7 +215,7 @@ let nativeReady = false;
 async function nativeInit() {
   if (nativeReady) return; nativeReady = true;
   await SpeechRecognition.addListener('partialResults', d => { if (!A.accept) return; const t = (d.matches && d.matches[0]) || ''; A.cur = t; aInterim(t); });
-  await SpeechRecognition.addListener('listeningState', d => { if (d.status === 'stopped') A.ended = true; });
+  await SpeechRecognition.addListener('listeningState', d => { if (d.status === 'stopped') A.ended = true; else if (d.status === 'started' && A.want) setSpeaking(true); });
 }
 async function nativeLoop() {
   while (A.want && A.state === 'in') {
@@ -215,7 +228,7 @@ async function nativeLoop() {
       if (Date.now() - t0 > 1500) { try { const r = await SpeechRecognition.isListening(); if (!r.listening) break; } catch {} }
     }
     await sleep(450);
-    A.accept = false; if (A.cur) aFinal(A.cur, 'speech'); A.cur = '';
+    A.accept = false; if (A.cur) aFinal(A.cur, 'speech'); else { clearTimeout(A.spT); A.spT = setTimeout(() => setSpeaking(false), 1200); } A.cur = '';
   }
 }
 let webRec = null;
@@ -260,6 +273,21 @@ function initA() {
   };
   $('aHang').onclick = () => { aSend({ type: 'hangup' }); aEnd(); };
   $('aMic').onclick = () => A.want ? stopRec() : startRec();
+  $('aVoice').onclick = async () => {
+    A.voice = !A.voice; store.set('acc-avoice', { on: A.voice });
+    const sender = A.call && A.call.peerConnection && A.call.peerConnection.getSenders().find(x => !x.track || x.track.kind === 'audio');
+    if (A.voice) {
+      if (A.stream && !A.stream.getAudioTracks()[0].enabled) A.stream.getAudioTracks().forEach(t => t.enabled = true);
+      else if (!A.stream || A.stream.getAudioTracks()[0].readyState === 'ended') {
+        try { A.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); if (sender) await sender.replaceTrack(A.stream.getAudioTracks()[0]); } catch (e) { log('אין מיקרופון: ' + (e.name || e)); }
+      }
+    } else if (A.stream) {
+      // release the microphone completely, so the phone's speech recognizer has it alone
+      if (sender) { try { await sender.replaceTrack(null); } catch {} }
+      A.stream.getTracks().forEach(t => t.stop());
+    }
+    updVoice();
+  };
   $('aForm').onsubmit = e => { e.preventDefault(); const t = $('aText').value.trim(); if (!t) return; $('aText').value = ''; aFinal(t, 'typed'); };
   $('aChips').innerHTML = ['שלום, מה שלומך?', 'רגע, אני חושב', 'אפשר לחזור על זה?', 'הבנתי', 'אני מגיע עוד 10 דקות', 'להתראות'].map(p => `<button type="button">${esc(p)}</button>`).join('');
   $('aChips').onclick = e => { const b = e.target.closest('button'); if (b) aFinal(b.textContent, 'quick'); };
@@ -324,16 +352,17 @@ async function bAnswer() {
   catch { B.stream = null; bNote('אין גישה למיקרופון. אפשר להקליד להקראה.'); }
   if (B.state !== 'in') { stopStream(); return; }
   setMic(true);
-  if (!B.stream) return;
+  if (!B.stream) { const c = actx(); if (c && B.conn && peer) { const sil = c.createMediaStreamDestination().stream; B.call = peer.call(B.conn.peer, sil); B.call.on('stream', st => { const au = $('bAudio'); au.srcObject = st; au.play().catch(() => {}); }); } return; }
   B.stopMeter = meter(B.stream, $('bMic'));
   B.call = peer.call(B.conn.peer, B.stream);
+  B.call.on('stream', st => { log('מתקבל הקול של צד א\''); const au = $('bAudio'); au.srcObject = st; au.play().catch(() => {}); });
 }
 function stopStream() { if (B.stopMeter) { B.stopMeter(); B.stopMeter = null; } if (B.stream) B.stream.getTracks().forEach(t => t.stop()); B.stream = null; }
 function bEnd(note) {
   ring(false); clearTimeout(B.wordT); B.wordT = null;
   if (B.call) { try { B.call.close(); } catch {} B.call = null; }
   if (B.conn) { const c = B.conn; B.conn = null; try { c.close(); } catch {} }
-  stopStream(); $('bSpeaking').classList.remove('on'); bSetState('idle'); renderB(); bNote(note);
+  stopStream(); clearInterval(B.cueT); $('bSpeaking').classList.remove('on'); $('screenB').classList.remove('talking'); bSetState('idle'); renderB(); bNote(note);
 }
 function setMic(on) {
   B.micOn = on && !!B.stream; if (B.stream) B.stream.getAudioTracks().forEach(t => t.enabled = B.micOn);
@@ -352,7 +381,9 @@ function pumpWords() {
 }
 function announce(t) { const r = $('bSR'); r.textContent = ''; setTimeout(() => r.textContent = t, 50); }
 function cue(on) {
-  $('bSpeaking').classList.toggle('on', on);
+  $('bSpeaking').classList.toggle('on', on); $('screenB').classList.toggle('talking', on);
+  clearInterval(B.cueT);
+  if (on && flags.cues) B.cueT = setInterval(() => vib(80), 2500);
   if (!flags.cues) return;
   vib(on ? 150 : [60, 80, 60]);
   const sb = $('screenB'); sb.classList.add('flash'); clearTimeout(B.flT); B.flT = setTimeout(() => sb.classList.remove('flash'), on ? 500 : 300);

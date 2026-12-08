@@ -66,8 +66,12 @@ body.no-meter .flag-meter,body.no-btts .flag-btts{display:none!important}
 #bIdle .lbl{font-size:26px;font-weight:700}
 #bCode{white-space:nowrap;font-size:clamp(44px,15vw,110px);font-weight:900;letter-spacing:.06em;direction:ltr;line-height:1}
 #bConn{font-size:20px;font-weight:700}
-#bSpeaking{padding:4px 16px;font-size:21px;font-weight:800;min-height:38px;visibility:hidden}
-#bSpeaking.on{visibility:visible}
+#bSpeaking{display:none!important}
+body.incall #bSpeaking.on{display:flex!important;align-items:center;justify-content:center;gap:14px;background:var(--bfg);color:var(--bbg);font-size:clamp(28px,9vw,44px);font-weight:900;min-height:84px;padding:8px 16px;text-align:center}
+#bSpeaking .dot{width:.7em;height:.7em;border-radius:50%;background:currentColor;flex:none}
+@media (prefers-reduced-motion:no-preference){#bSpeaking .dot{animation:pulse 1s ease-in-out infinite}}
+@keyframes pulse{50%{transform:scale(.45);opacity:.5}}
+#screenB.talking{box-shadow:inset 0 0 0 12px var(--bfg)}
 #bDisplay{flex:1;overflow-y:auto;padding:6px 16px 16px;font-size:calc(var(--bsize,64)*1px);line-height:1.18;font-weight:800;overflow-wrap:anywhere}
 #bDisplay p{margin:0 0 .3em}
 #bDisplay .old{padding-bottom:.25em;border-bottom:2px dashed currentColor}
@@ -132,8 +136,9 @@ dialog .row{margin-top:14px}
     </div>
     <div class="row incall-only"><div style="flex:1;font-size:19px;font-weight:700" id="aWith"></div><button id="aHang" class="danger">נתק</button></div>
     <div class="card incall-only">
-      <h3>הדיבור שלי ← כתוביות אצל צד ב'</h3>
+      <h3>הדיבור שלי ← כתוביות וקול אצל צד ב'</h3>
       <div class="row"><button id="aMic">התחל לדבר</button></div>
+      <div class="row" style="margin-top:8px"><button id="aVoice" style="flex:1">הקול שלי</button></div>
       <p class="small" style="margin:8px 0 2px">מתומלל עכשיו:</p>
       <div class="live" id="aLive">—</div>
     </div>
@@ -156,7 +161,7 @@ dialog .row{margin-top:14px}
         <div class="fromb" id="aFromB"></div>
       </div>
     </div>
-    <details class="diag"><summary>מצב חיבור (לבדיקה) · גרסה 0.3</summary><pre style="white-space:pre-wrap;font-size:13px;direction:rtl;max-height:240px;overflow:auto;margin:6px 0"></pre></details>
+    <details class="diag"><summary>מצב חיבור (לבדיקה) · גרסה 0.4</summary><pre style="white-space:pre-wrap;font-size:13px;direction:rtl;max-height:240px;overflow:auto;margin:6px 0"></pre></details>
   </div>
 </section>
 
@@ -168,8 +173,9 @@ dialog .row{margin-top:14px}
     <div class="lbl" style="font-size:20px;font-weight:400">צד א' מתקשר אליך עם הקוד הזה</div>
     <div id="bConn"></div>
   </div>
-  <div id="bSpeaking" class="incall-only" aria-hidden="true">● צד א' מדבר…</div>
+  <div id="bSpeaking" aria-hidden="true"><span class="dot"></span>צד א' מדבר<span class="dot"></span></div>
   <div id="bDisplay" class="incall-only" aria-hidden="true"></div>
+  <audio id="bAudio" autoplay playsinline></audio>
   <div class="sr" id="bSR" aria-live="polite" aria-atomic="true"></div>
   <div class="bctl">
     <button id="bMic" class="incall-only" aria-pressed="true"><span id="bMicTxt"></span><span class="lv flag-meter" id="bLvl"></span></button>
@@ -190,7 +196,7 @@ dialog .row{margin-top:14px}
         <button type="button" id="bSwitch">החלף צד בטלפון הזה</button>
       </div>
     </details>
-    <details class="diag"><summary>מצב חיבור (לבדיקה) · גרסה 0.3</summary><pre style="white-space:pre-wrap;font-size:13px;direction:rtl;max-height:240px;overflow:auto;margin:6px 0"></pre></details>
+    <details class="diag"><summary>מצב חיבור (לבדיקה) · גרסה 0.4</summary><pre style="white-space:pre-wrap;font-size:13px;direction:rtl;max-height:240px;overflow:auto;margin:6px 0"></pre></details>
   </div>
   <div id="bRing" role="alertdialog" aria-labelledby="bRingT">
     <h3 id="bRingT">שיחה נכנסת</h3>
